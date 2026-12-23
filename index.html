@@ -180,7 +180,7 @@ canvas.conf{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-
 <section class="view" id="v-screen"><div class="sc" id="sc"></div><div class="toasts" id="toasts"></div></section>
 
 <canvas class="conf" id="conf"></canvas>
-<script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
 <script src="qrcode.js"></script>
 <script>
 {
@@ -205,8 +205,28 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const ini=n=>esc((n||'?').trim().slice(0,1).toUpperCase());
 const LS={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
 const Q=new URLSearchParams(location.search);
-const POPTS=Q.get('local')?{host:'127.0.0.1',port:9000,path:'/myapp',secure:false,debug:0}:{debug:0};
-const PFX='chasse-pnl-g9-';
+const BROKERS=Q.get('local')?['ws://127.0.0.1:8888']:['wss://broker.emqx.io:8084/mqtt','wss://broker.hivemq.com:8884/mqtt'];
+const TOP='chasse-pnl-g9/v1/';
+const enc=d=>JSON.stringify(d),dec=b=>{try{return JSON.parse(typeof b=='string'?b:new TextDecoder().decode(b))}catch(e){return null}};
+/* hôte : connecté à tous les relais, écoute « up », répond sur « d/<pid> » */
+const NetH={cl:[],code:'',on:null,st:null,
+ start(code,onMsg,onStatus){NetH.stop();NetH.code=code;NetH.on=onMsg;NetH.st=onStatus;
+  NetH.cl=BROKERS.map(u=>{const c=mqtt.connect(u,{clientId:'h'+code+'_'+Math.random().toString(36).slice(2,8),clean:true,reconnectPeriod:2000,connectTimeout:8000,keepalive:20});
+   c.on('connect',()=>{c.subscribe(TOP+code+'/up',{qos:0},()=>{try{c.publish(TOP+code+'/all',enc({t:'hi'}),{qos:0})}catch(e){}});NetH.status()});c.on('close',()=>NetH.status());c.on('offline',()=>NetH.status());c.on('error',()=>{});
+   c.on('message',(t,b)=>{const d=dec(b);if(d&&d.pid)NetH.on(String(d.pid).slice(0,20),d)});return c})},
+ stop(){NetH.cl.forEach(c=>{try{c.end(true)}catch(e){}});NetH.cl=[]},
+ status(){NetH.st&&NetH.st(NetH.cl.some(c=>c.connected))},
+ pub(topic,d){const m=enc(d);NetH.cl.forEach(c=>{if(c.connected)try{c.publish(TOP+NetH.code+'/'+topic,m,{qos:0})}catch(e){}})},
+ to(pid,d){NetH.pub('d/'+pid,d)},all(d){NetH.pub('all',d)}};
+/* téléphone : premier relais qui répond */
+const NetP={c:null,code:'',pid:'',
+ start(code,pid,onData,onState){NetP.stop();NetP.code=code;NetP.pid=pid;let done=false;const tries=[];
+  BROKERS.forEach((u,k)=>{const c=mqtt.connect(u,{clientId:'p'+pid+'_'+k+'_'+Math.random().toString(36).slice(2,6),clean:true,reconnectPeriod:2000,connectTimeout:8000,keepalive:20,will:{topic:TOP+code+'/up',payload:enc({t:'bye',pid}),qos:0}});tries.push(c);
+   c.on('connect',()=>{if(!done){done=true;NetP.c=c;tries.forEach(o=>{if(o!==c)try{o.end(true)}catch(e){}})}if(NetP.c!==c)return;c.subscribe([TOP+code+'/d/'+pid,TOP+code+'/all'],{qos:0},()=>onState('up'))});
+   c.on('message',(t,b)=>{if(NetP.c!==c)return;const d=dec(b);if(d)onData(d)});c.on('offline',()=>{if(NetP.c===c)onState('down')});c.on('error',()=>{})});
+  NetP.tries=tries;setTimeout(()=>{if(!done)onState('fail')},12000)},
+ stop(){(NetP.tries||[]).forEach(c=>{try{c.end(true)}catch(e){}});NetP.tries=[];NetP.c=null},
+ send(d){if(NetP.c&&NetP.c.connected)try{NetP.c.publish(TOP+NetP.code+'/up',enc({...d,pid:NetP.pid}),{qos:0})}catch(e){}}};
 const fmt=s=>Math.floor(s/60)+':'+String(Math.max(0,s)%60).padStart(2,'0');
 let ac=null;function beep(f,d,w=0){try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;o.connect(g);g.connect(ac.destination);g.gain.setValueAtTime(.18,ac.currentTime+w);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+w+d);o.start(ac.currentTime+w);o.stop(ac.currentTime+w+d)}catch(e){}}
 const buzz=p=>{try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
@@ -214,7 +234,7 @@ function confetti(){if(matchMedia('(prefers-reduced-motion:reduce)').matches)ret
  const P=Array.from({length:120},()=>({x:Math.random()*W,y:-Math.random()*H,v:3+Math.random()*5,r:Math.random()*6,s:8+Math.random()*10,c:COLORS[Math.random()*6|0]}));let k=0;
  (function f(){x.clearRect(0,0,W,H);P.forEach(p=>{p.y+=p.v*2;p.x+=Math.sin(k/12+p.r)*2;x.fillStyle=p.c;x.save();x.translate(p.x,p.y);x.rotate(k/10+p.r);x.fillRect(-p.s/2,-p.s/4,p.s,p.s/2);x.restore()});if(k++<180)requestAnimationFrame(f);else x.clearRect(0,0,W,H)})()}
 function toast(t){const d=document.createElement('div');d.className='toast';d.textContent=t;document.body.appendChild(d);setTimeout(()=>d.remove(),2200)}
-function rolesFor(members,ri){const m=members.filter(x=>x.on!==false).sort((a,b)=>a.seat-b.seat),r={};if(m.length==2){const o=ri%2?['q','l']:['l','q'];m.forEach((x,k)=>r[x.pid]=o[k])}else if(m.length>=3){const base=['l','q','o'];m.forEach((x,k)=>r[x.pid]=k<3?base[(k+ri)%3]:'o')}else if(m.length==1)r[m[0].pid]='w';return r}
+function rolesFor(members,ri){const m=members.slice().sort((a,b)=>a.seat-b.seat),r={};if(m.length==2){const o=ri%2?['q','l']:['l','q'];m.forEach((x,k)=>r[x.pid]=o[k])}else if(m.length>=3){const base=['l','q','o'];m.forEach((x,k)=>r[x.pid]=k<3?base[(k+ri)%3]:'o')}else if(m.length==1)r[m[0].pid]='w';return r}
 const ptsOf=g=>{const n=g.found.filter(Boolean).length;return n+(n==3&&g.nq>0&&g.nq<=5?1:0)};
 const newLog=()=>({demo:{chat:[],found:[0,0,0],nq:0},a:{chat:[],found:[0,0,0],nq:0},b:{chat:[],found:[0,0,0],nq:0},c:{chat:[],found:[0,0,0],nq:0}});
 
@@ -229,13 +249,13 @@ addEventListener('hashchange',route);
 const P={peer:null,conn:null,code:'',pid:LS.get('pnl-pid',null),name:LS.get('pnl-name',''),view:null,lobby:null,stage:'code',retry:0,lastEnd:'',draft:''};
 if(!P.pid){P.pid=Math.random().toString(36).slice(2,10);LS.set('pnl-pid',P.pid)}
 P.start=function(code){code=String(code||LS.get('pnl-code','')||'').replace(/\D/g,'');if(code.length!=4)code='';P.code=code;P.stage=code&&P.name?'connect':'code';P.render();if(P.stage=='connect')P.connect()};
-P.send=d=>{try{P.conn&&P.conn.open&&P.conn.send(d)}catch(e){}};
-P.connect=function(){P.stage='connect';P.render();LS.set('pnl-code',P.code);LS.set('pnl-name',P.name);
- try{if(!P.peer||P.peer.destroyed){P.peer=new Peer(undefined,POPTS);P.peer.on('error',e=>{if(e.type=='peer-unavailable'){P.stage='code';P.err='Code introuvable. Vérifie le code à l\'écran.';P.render()}else{P.err='Connexion difficile, nouvel essai…';P.later()}});P.peer.on('disconnected',()=>{try{P.peer.reconnect()}catch(e){}})}
-  const go=()=>{P.conn=P.peer.connect(PFX+P.code,{reliable:true});P.conn.on('open',()=>{P.retry=0;P.err='';P.send({t:'hello',pid:P.pid,name:P.name})});P.conn.on('data',P.onData);P.conn.on('close',()=>{if(P.stage!='code'){P.err='Connexion perdue, reconnexion…';P.later()}})};
-  P.peer.open?go():P.peer.once('open',go)}catch(e){P.err='Le jeu en direct ne peut pas démarrer sur ce téléphone.';P.render()}};
-P.later=function(){P.render();clearTimeout(P._t);P._t=setTimeout(()=>{if(location.hash.startsWith('#r')||location.hash=='#rejoindre')P.connect()},Math.min(8000,1500*(++P.retry)))};
-P.onData=function(d){if(d.t=='lobby'){P.lobby=d;P.stage='team';P.render()}if(d.t=='view'){const old=P.view;P.view=d;P.stage='game';P.react(old,d);P.render()}};
+P.send=d=>NetP.send(d);
+P.connect=function(){P.stage='connect';P.err='';P.render();LS.set('pnl-code',P.code);LS.set('pnl-name',P.name);P.gotReply=false;
+ try{NetP.start(P.code,P.pid,P.onData,st=>{if(st=='up'){P.send({t:'hello',name:P.name});clearTimeout(P._h);P._h=setTimeout(()=>{if(!P.gotReply){P.err='Aucune partie '+P.code+' ne répond. Vérifie le code affiché à l\'écran.';P.render()}},6000)}
+  if(st=='down'&&P.stage=='game')toast('Reconnexion…');if(st=='fail'){P.err='Le réseau bloque la connexion. Essaie en 4G.';P.render()}})}catch(e){P.err='Le jeu ne peut pas démarrer sur ce téléphone.';P.render()}
+ clearInterval(P._ping);P._ping=setInterval(()=>P.send({t:'ping'}),10000)};
+P.later=function(){};
+P.onData=function(d){P.gotReply=true;if(d.t=='tick'){if(P.view){P.view.left=d.left;P.view.run=d.run;P.view.ended=d.ended;const e=document.querySelector('#pj .timer');if(e){e.textContent=fmt(d.left);e.classList.toggle('low',d.left<=20&&d.run)}}return}if(d.t=='hi'){P.send({t:'hello',name:P.name});return}if(d.t=='lobby'){P.lobby=d;P.stage='team';P.render()}if(d.t=='view'){const old=P.view;P.view=d;P.stage='game';P.react(old,d);P.render()}};
 P.react=function(o,n){if(!o)return;if(n.found>o.found&&n.phase=='play'&&n.round==o.round){beep(784,.12);beep(1046,.18,.12);buzz(40)}if(n.chat.length>o.chat.length&&n.chat[n.chat.length-1].who!=(n.role=='q'?'q':n.role=='l'?'l':'x'))buzz(15);
  if(n.ended&&!o.ended){beep(523,.25);beep(392,.5,.28);buzz([250,100,250]);if(n.pts==4)setTimeout(confetti,200)}if(n.round!=o.round&&n.phase=='play'){buzz(60)}};
 P.render=function(){const el=$('pj');if(!el)return;const s=P.stage;
@@ -244,7 +264,7 @@ P.render=function(){const el=$('pj');if(!el)return;const s=P.stage;
   <label class="lbl" for="j-name">Ton prénom</label><input id="j-name" maxlength="16" autocomplete="given-name" value="${esc(P.name)}" placeholder="Ex. Salma">
   ${P.err?`<p style="color:#B4432F;font-weight:800;margin:0">${esc(P.err)}</p>`:''}<button class="btn go" id="j-go">C'est parti</button>`;
   $('j-go').onclick=()=>{const c=$('j-code').value.replace(/\D/g,''),n=$('j-name').value.trim();if(c.length<4){$('j-code').focus();return}if(!n){$('j-name').focus();return}P.code=c;P.name=n;P.err='';P.connect()};return}
- if(s=='connect'){el.innerHTML=`<div class="wait"><div class="pulse"></div><h2>Connexion…</h2><p>${esc(P.err||'On rejoint la partie '+P.code)}</p><button class="btn soft" id="j-chg" style="margin-top:10px">Changer de code</button></div>`;$('j-chg').onclick=()=>{P.stage='code';P.render()};return}
+ if(s=='connect'){el.innerHTML=`<div class="wait"><div class="pulse"></div><h2>Connexion…</h2><p>${esc(P.err||'On rejoint la partie '+P.code)}</p><button class="btn soft" id="j-chg" style="margin-top:10px">Changer de code</button></div>`;$('j-chg').onclick=()=>{NetP.stop();P.stage='code';P.render()};return}
  if(s=='team'){const L=P.lobby;el.innerHTML=`<div class="bar"><span class="chip-team">Salut ${esc(P.name)} !</span><span class="codebox" style="background:var(--card)">${esc(P.code)}</span></div><h1 style="font-size:32px">Choisis ton équipe</h1>
   <div class="teams">${L.teams.map(t=>`<button class="team" data-tm="${t.id}" ${t.n>=4?'disabled':''}><i class="sw" style="background:${t.color}"></i><div><b>${esc(t.name)}</b><span>${t.names.map(esc).join(', ')||'personne pour l\'instant'}</span></div></button>`).join('')}</div>
   <div style="background:var(--card);border-radius:22px;padding:14px;display:grid;gap:10px"><b style="font-weight:900">Nouvelle équipe</b><input id="j-tn" maxlength="18" placeholder="Nom de votre équipe"><button class="btn" id="j-new">Créer</button></div>`;
@@ -271,19 +291,19 @@ P.renderGame=function(el){const v=P.view,R=v.rd,keep=document.activeElement&&doc
  el.querySelectorAll('[data-re]').forEach(b=>b.onclick=()=>{P.send({t:'react',r:b.dataset.re});buzz(10)})};
 
 /* ================= ÉCRAN (HÔTE) ================= */
-const H={peer:null,conns:{},st:null,tick:null,ok:false,started:false};
+const H={seen:{},st:null,tick:null,ok:false,started:false};
 H.fresh=()=>({code:String(1000+Math.floor(Math.random()*9000)),phase:'lobby',round:'demo',teams:[],spot:null,dur:180,left:180,run:false,ended:{},final:{chat:[],found:[0,0,0],nq:0}});
 H.save=()=>LS.set('pnl-host',H.st);
 H.start=function(){if(H.started){H.render();return}H.started=true;H.st=LS.get('pnl-host',null)||H.fresh();if(!/^\d{4}$/.test(H.st.code)){H.st.code=H.fresh().code;H.save()}H.st.final=H.st.final||{chat:[],found:[0,0,0],nq:0};H.st.run=false;H.st.teams.forEach(t=>t.members.forEach(m=>m.on=false));H.open();H.render()};
-H.open=function(){try{H.peer=new Peer(PFX+H.st.code,POPTS);H.peer.on('open',()=>{H.ok=true;H.render()});H.peer.on('connection',H.onConn);
-  H.peer.on('error',e=>{if(e.type=='unavailable-id'){H.st.code=H.fresh().code;H.save();H.peer.destroy();setTimeout(H.open,300)}else{H.ok=false;H.render()}});H.peer.on('disconnected',()=>{H.ok=false;H.render();try{H.peer.reconnect()}catch(e){}})}catch(e){H.ok=false}};
-H.onConn=function(c){c.on('data',d=>H.onMsg(c,d));c.on('close',()=>{const pid=c._pid;if(pid&&H.conns[pid]===c){delete H.conns[pid];const m=H.member(pid);if(m){m.on=false;H.save();H.render()}}})};
+H.open=function(){try{NetH.start(H.st.code,H.onMsg,ok=>{if(ok!=H.ok){H.ok=ok;H.render()}})}catch(e){H.ok=false}
+ clearInterval(H._sweep);H._sweep=setInterval(()=>{const now=Date.now();let ch=false;H.st.teams.forEach(t=>t.members.forEach(m=>{if(m.on&&now-(H.seen[m.pid]||0)>30000){m.on=false;ch=true}}));if(ch){H.save();H.renderMain()}},5000)};
 H.member=pid=>{for(const t of H.st.teams){const m=t.members.find(x=>x.pid==pid);if(m)return m}return null};
 H.teamOf=pid=>H.st.teams.find(t=>t.members.some(x=>x.pid==pid));
 H.lobby=()=>({t:'lobby',teams:H.st.teams.map(t=>({id:t.id,name:t.name,color:t.color,n:t.members.length,names:t.members.map(m=>m.name)}))});
-H.onMsg=function(c,d){if(!d||typeof d!='object')return;const S=H.st;
- if(d.t=='hello'){c._pid=String(d.pid).slice(0,20);H.conns[c._pid]=c;const m=H.member(c._pid);if(m){m.on=true;m.name=String(d.name||m.name).slice(0,16);H.save();H.push();H.render()}else c.send(H.lobby());return}
- const pid=c._pid;if(!pid)return;
+H.onMsg=function(pid,d){if(!d||typeof d!='object')return;const S=H.st;const c={send:x=>NetH.to(pid,x)};H.seen[pid]=Date.now();
+ if(d.t=='bye'){const m=H.member(pid);if(m&&m.on){m.on=false;H.save();H.renderMain()}return}
+ if(d.t=='ping'){const m=H.member(pid);if(m&&!m.on){m.on=true;H.save();H.push(H.teamOf(pid));H.renderMain()}else if(!m)c.send(H.lobby());return}
+ if(d.t=='hello'){const m=H.member(pid);if(m){m.on=true;m.name=String(d.name||m.name).slice(0,16);H.save();H.push(H.teamOf(pid));H.render()}else c.send(H.lobby());return}
  if(d.t=='join'){let t=S.teams.find(x=>x.id==d.team);if(d.team=='new'){const k=S.teams.length+1;t={id:'t'+Date.now().toString(36),name:String(d.tname||'').slice(0,18)||('Équipe '+k),color:COLORS[(k-1)%COLORS.length],flip:(k-1)%2==1,members:[],log:newLog()};S.teams.push(t);H.toast('Nouvelle équipe : '+t.name)}
   if(!t||t.members.length>=4)return c.send(H.lobby());const seat=t.members.length?Math.max(...t.members.map(m=>m.seat))+1:0;t.members.push({pid,name:String(d.name||'?').slice(0,16),seat,on:true});H.save();H.push();H.render();H.flash(t.id);return}
  if(d.t=='leave'){const t=H.teamOf(pid);if(t){t.members=t.members.filter(m=>m.pid!=pid);if(!t.members.length&&!Object.values(t.log).some(g=>g.chat.length))S.teams=S.teams.filter(x=>x!==t)}H.save();c.send(H.lobby());H.push();H.render();return}
@@ -301,12 +321,12 @@ H.viewFor=function(t,m){const S=H.st,R=ROUNDS[S.round];
  if(S.round=='f'){const g=S.final,C=CARDS.f;return {t:'view',phase:S.phase,round:'f',final:true,rd:{label:R.label,s:C.s,aid:true,f:[],k:[]},left:S.left,run:S.run,ended:H.isEnded(),team:t.name,color:t.color,members:t.members.map(x=>x.name),role:'q',chat:g.chat.slice(-30).map(x=>({...x,mine:x.pid==m.pid,pid:undefined})),fd:g.found,found:g.found.filter(Boolean).length,nq:g.nq,pts:0}}
  const g=t.log[S.round],roles=rolesFor(t.members,R.i),C=cardOf(t,S.round);
  return {t:'view',phase:S.phase,round:S.round,rd:{label:R.label,s:C.s,aid:R.aid,f:roles[m.pid]=='q'?[]:C.f,k:roles[m.pid]=='q'?[]:C.k},left:S.left,run:S.run,ended:H.isEnded(),team:t.name,color:t.color,members:t.members.map(x=>x.name),role:roles[m.pid]||'o',chat:g.chat.slice(-40),fd:g.found,found:g.found.filter(Boolean).length,nq:g.nq,pts:ptsOf(g)}};
-H.push=function(only){for(const t of H.st.teams){if(only&&t!==only)continue;for(const m of t.members){const c=H.conns[m.pid];if(c&&c.open)try{c.send(H.viewFor(t,m))}catch(e){}}}
- if(!only)for(const [pid,c] of Object.entries(H.conns))if(!H.member(pid)&&c.open)try{c.send(H.lobby())}catch(e){}};
+H.push=function(only){for(const t of H.st.teams){if(only&&t!==only)continue;for(const m of t.members)if(m.on)NetH.to(m.pid,H.viewFor(t,m))}
+ if(!only){const L=H.lobby();Object.keys(H.seen).forEach(pid=>{if(!H.member(pid)&&Date.now()-H.seen[pid]<60000)NetH.to(pid,L)})}};
 H.toast=function(t){const d=document.createElement('div');d.textContent=t;$('toasts').appendChild(d);setTimeout(()=>d.remove(),2600)};
 H.flash=id=>{const e=document.querySelector(`.ts[data-t="${id}"]`);if(e){e.classList.remove('flash');void e.offsetWidth;e.classList.add('flash')}};
 H.go=function(ph,rd){const S=H.st;clearInterval(H.tick);S.run=false;S.phase=ph;if(rd){S.round=rd;S.left=ROUNDS[rd].dur;}if(ph=='play'&&!S.spot&&S.teams[0])S.spot=S.teams[0].id;H.save();H.push();H.render()};
-H.toggle=function(){const S=H.st;if(S.phase!='play')return;if(S.run){S.run=false;clearInterval(H.tick)}else{if(S.left<=0||H.isEnded()){S.left=ROUNDS[S.round].dur;delete S.ended[S.round]}S.run=true;beep(660,.12);H.tick=setInterval(()=>{S.left--;if(S.left==30)beep(880,.15);if(S.left<=0){S.left=0;S.run=false;clearInterval(H.tick);S.ended[S.round]=1;beep(523,.3);beep(392,.6,.32);H.save();H.push();H.render();return}H.push();H.renderClock()},1000)}H.save();H.push();H.render()};
+H.toggle=function(){const S=H.st;if(S.phase!='play')return;if(S.run){S.run=false;clearInterval(H.tick)}else{if(S.left<=0||H.isEnded()){S.left=ROUNDS[S.round].dur;delete S.ended[S.round]}S.run=true;beep(660,.12);H.tick=setInterval(()=>{S.left--;if(S.left==30)beep(880,.15);if(S.left<=0){S.left=0;S.run=false;clearInterval(H.tick);S.ended[S.round]=1;beep(523,.3);beep(392,.6,.32);H.save();H.push();H.render();return}NetH.all({t:'tick',left:S.left,run:S.run,ended:false});H.renderClock()},1000)}H.save();H.push();H.render()};
 H.stopRound=function(){const S=H.st;clearInterval(H.tick);S.run=false;S.left=0;S.ended[S.round]=1;H.save();H.push();H.render()};
 H.url=()=>location.href.split('?')[0].split('#')[0]+(Q.get('local')?'?local=1':'')+'#r='+H.st.code;
 H.qr=function(){try{const q=qrcode(0,'M');q.addData(H.url());q.make();return q.createSvgTag({cellSize:8,margin:1,scalable:true})}catch(e){return ''}};
@@ -317,7 +337,7 @@ H.render=function(){const S=H.st,el=$('sc');if(!el)return;
   ${S.phase=='play'?`<span class="bigt" id="h-clock">${fmt(S.left)}</span><button class="cbtn go" id="h-run">${S.run?'Pause':H.isEnded()?'Rejouer':'Lancer'}</button>${S.run?'<button class="cbtn" id="h-stop">Terminer</button>':''}`:''}<button class="cbtn" id="h-menu" title="Nouvelle partie">⟲</button></div><div id="h-main" style="min-height:0"></div>`;
  el.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>{const k=b.dataset.go;if(k=='lobby'||k=='score')H.go(k);else H.go('play',k)});
  if($('h-run'))$('h-run').onclick=H.toggle;if($('h-stop'))$('h-stop').onclick=H.stopRound;
- $('h-menu').onclick=()=>{if(H._confirm){H._confirm=0;H.peer&&H.peer.destroy();H.st=H.fresh();H.save();H.ok=false;H.open();H.render();return}H._confirm=1;$('h-menu').textContent='Nouvelle partie ?';setTimeout(()=>{H._confirm=0;const b=$('h-menu');if(b)b.textContent='⟲'},3000)};
+ $('h-menu').onclick=()=>{if(H._confirm){H._confirm=0;NetH.stop();H.st=H.fresh();H.save();H.ok=false;H.open();H.render();return}H._confirm=1;$('h-menu').textContent='Nouvelle partie ?';setTimeout(()=>{H._confirm=0;const b=$('h-menu');if(b)b.textContent='⟲'},3000)};
  H.renderMain()};
 H.renderLive=()=>{if(H.st.phase=='play')H.renderMain();else if(H.st.phase=='lobby')H.renderMain()};
 H.renderMain=function(){const S=H.st,el=$('h-main');if(!el)return;
