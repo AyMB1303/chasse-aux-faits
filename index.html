@@ -55,7 +55,7 @@ input{width:100%;border:2px solid var(--ln);border-radius:16px;padding:14px 16px
 #v-join .head{display:flex;justify-content:space-between;align-items:center}
 .back{font-weight:800;color:var(--mu);text-decoration:none;line-height:46px}
 .code{display:flex;gap:8px;justify-content:center}
-.code input{text-align:center;font:900 34px/1 Nunito,sans-serif;letter-spacing:.3em;text-transform:uppercase;padding:14px 6px}
+.code input{text-align:center;font:900 34px/1 Nunito,sans-serif;letter-spacing:.3em;padding:14px 6px}
 .teams{display:grid;gap:10px}
 .team{display:flex;align-items:center;gap:12px;background:var(--card);border-radius:20px;padding:12px 14px;text-align:left;width:100%;box-shadow:0 2px 0 var(--ln)}
 .team .sw{width:42px;height:42px;border-radius:14px;flex:none}
@@ -223,7 +223,7 @@ addEventListener('hashchange',route);
 /* ================= JOUEUR ================= */
 const P={peer:null,conn:null,code:'',pid:LS.get('pnl-pid',null),name:LS.get('pnl-name',''),view:null,lobby:null,stage:'code',retry:0,lastEnd:'',draft:''};
 if(!P.pid){P.pid=Math.random().toString(36).slice(2,10);LS.set('pnl-pid',P.pid)}
-P.start=function(code){code=(code||LS.get('pnl-code','')||'').toUpperCase();P.code=code;P.stage=code&&P.name?'connect':'code';P.render();if(P.stage=='connect')P.connect()};
+P.start=function(code){code=String(code||LS.get('pnl-code','')||'').replace(/\D/g,'');if(code.length!=4)code='';P.code=code;P.stage=code&&P.name?'connect':'code';P.render();if(P.stage=='connect')P.connect()};
 P.send=d=>{try{P.conn&&P.conn.open&&P.conn.send(d)}catch(e){}};
 P.connect=function(){P.stage='connect';P.render();LS.set('pnl-code',P.code);LS.set('pnl-name',P.name);
  try{if(!P.peer||P.peer.destroyed){P.peer=new Peer(undefined,POPTS);P.peer.on('error',e=>{if(e.type=='peer-unavailable'){P.stage='code';P.err='Code introuvable. Vérifie le code à l\'écran.';P.render()}else{P.err='Connexion difficile, nouvel essai…';P.later()}});P.peer.on('disconnected',()=>{try{P.peer.reconnect()}catch(e){}})}
@@ -235,10 +235,10 @@ P.react=function(o,n){if(!o)return;if(n.found>o.found&&n.phase=='play'&&n.round=
  if(n.ended&&!o.ended){beep(523,.25);beep(392,.5,.28);buzz([250,100,250]);if(n.pts==4)setTimeout(confetti,200)}if(n.round!=o.round&&n.phase=='play'){buzz(60)}};
 P.render=function(){const el=$('pj');if(!el)return;const s=P.stage;
  if(s=='code'){el.innerHTML=`<div class="bar"><a class="back" href="#">← Accueil</a></div><h1 style="font-size:36px;margin-top:6px">Rejoindre la partie</h1>
-  <label class="lbl" for="j-code">Code à l'écran</label><div class="code"><input id="j-code" maxlength="4" autocomplete="off" autocapitalize="characters" value="${esc(P.code)}" placeholder="ABCD"></div>
+  <label class="lbl" for="j-code">Code à l'écran</label><div class="code"><input id="j-code" maxlength="4" autocomplete="off" inputmode="numeric" pattern="[0-9]*" value="${esc(P.code)}" placeholder="1234"></div>
   <label class="lbl" for="j-name">Ton prénom</label><input id="j-name" maxlength="16" autocomplete="given-name" value="${esc(P.name)}" placeholder="Ex. Salma">
   ${P.err?`<p style="color:#B4432F;font-weight:800;margin:0">${esc(P.err)}</p>`:''}<button class="btn go" id="j-go">C'est parti</button>`;
-  $('j-go').onclick=()=>{const c=$('j-code').value.trim().toUpperCase(),n=$('j-name').value.trim();if(c.length<4){$('j-code').focus();return}if(!n){$('j-name').focus();return}P.code=c;P.name=n;P.err='';P.connect()};return}
+  $('j-go').onclick=()=>{const c=$('j-code').value.replace(/\D/g,''),n=$('j-name').value.trim();if(c.length<4){$('j-code').focus();return}if(!n){$('j-name').focus();return}P.code=c;P.name=n;P.err='';P.connect()};return}
  if(s=='connect'){el.innerHTML=`<div class="wait"><div class="pulse"></div><h2>Connexion…</h2><p>${esc(P.err||'On rejoint la partie '+P.code)}</p><button class="btn soft" id="j-chg" style="margin-top:10px">Changer de code</button></div>`;$('j-chg').onclick=()=>{P.stage='code';P.render()};return}
  if(s=='team'){const L=P.lobby;el.innerHTML=`<div class="bar"><span class="chip-team">Salut ${esc(P.name)} !</span><span class="codebox" style="background:var(--card)">${esc(P.code)}</span></div><h1 style="font-size:32px">Choisis ton équipe</h1>
   <div class="teams">${L.teams.map(t=>`<button class="team" data-tm="${t.id}" ${t.n>=4?'disabled':''}><i class="sw" style="background:${t.color}"></i><div><b>${esc(t.name)}</b><span>${t.names.map(esc).join(', ')||'personne pour l\'instant'}</span></div></button>`).join('')}</div>
@@ -266,9 +266,9 @@ P.renderGame=function(el){const v=P.view,R=v.rd,keep=document.activeElement&&doc
 
 /* ================= ÉCRAN (HÔTE) ================= */
 const H={peer:null,conns:{},st:null,tick:null,ok:false,started:false};
-H.fresh=()=>({code:Array.from({length:4},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random()*24|0]).join(''),phase:'lobby',round:'demo',teams:[],spot:null,dur:180,left:180,run:false,ended:{}});
+H.fresh=()=>({code:String(1000+Math.floor(Math.random()*9000)),phase:'lobby',round:'demo',teams:[],spot:null,dur:180,left:180,run:false,ended:{}});
 H.save=()=>LS.set('pnl-host',H.st);
-H.start=function(){if(H.started){H.render();return}H.started=true;H.st=LS.get('pnl-host',null)||H.fresh();H.st.run=false;H.st.teams.forEach(t=>t.members.forEach(m=>m.on=false));H.open();H.render()};
+H.start=function(){if(H.started){H.render();return}H.started=true;H.st=LS.get('pnl-host',null)||H.fresh();if(!/^\d{4}$/.test(H.st.code)){H.st.code=H.fresh().code;H.save()}H.st.run=false;H.st.teams.forEach(t=>t.members.forEach(m=>m.on=false));H.open();H.render()};
 H.open=function(){try{H.peer=new Peer(PFX+H.st.code,POPTS);H.peer.on('open',()=>{H.ok=true;H.render()});H.peer.on('connection',H.onConn);
   H.peer.on('error',e=>{if(e.type=='unavailable-id'){H.st.code=H.fresh().code;H.save();H.peer.destroy();setTimeout(H.open,300)}else{H.ok=false;H.render()}});H.peer.on('disconnected',()=>{H.ok=false;H.render();try{H.peer.reconnect()}catch(e){}})}catch(e){H.ok=false}};
 H.onConn=function(c){c.on('data',d=>H.onMsg(c,d));c.on('close',()=>{const pid=c._pid;if(pid&&H.conns[pid]===c){delete H.conns[pid];const m=H.member(pid);if(m){m.on=false;H.save();H.render()}}})};
